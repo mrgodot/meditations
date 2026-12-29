@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#16324a">
+<title>Meditations</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#16324a;color:#f3efe6;font:17px/1.5 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:32px 20px 48px}
+a{color:#ffc58f}
+button,summary{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #ffc58f;outline-offset:3px}
+#now{min-height:190px}
+h1{font-size:30px;line-height:1.15;margin:0 0 8px;overflow-wrap:anywhere}
+#meta{margin:0;color:#c5d3de}
+audio{width:100%;margin:20px 0 8px}
+#msg{min-height:26px;margin:0 0 16px;color:#ffc58f}
+#random{width:100%;min-height:72px;border:0;border-radius:36px;background:#ffb06b;color:#16324a;font-size:21px;font-weight:700}
+#lengths{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0 32px}
+#lengths button{min-height:48px;border:1px solid #5c7a91;border-radius:24px;background:none;font-size:15px;padding:0 4px}
+#lengths button[aria-pressed=true]{background:#f3efe6;color:#16324a;border-color:#f3efe6;font-weight:600}
+summary{min-height:44px;font-weight:600}
+#list button{display:flex;justify-content:space-between;gap:16px;width:100%;min-height:48px;padding:10px 0;border:0;border-top:1px solid #2f4d66;background:none;text-align:left;font-size:16px}
+#list span:last-child{color:#c5d3de;white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+  <section id="now" aria-live="polite">
+    <h1 id="title">Loading…</h1>
+    <p id="meta"></p>
+  </section>
+  <audio id="audio" controls preload="none"></audio>
+  <p id="msg" role="status"></p>
+  <button id="random">Random meditation</button>
+  <div id="lengths" role="group" aria-label="Length"></div>
+  <details><summary>All meditations</summary><div id="list"></div></details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const audio = $("audio");
+const LENGTHS = [
+  ["Any", () => true],
+  ["≤ 10 min", m => m <= 10],
+  ["11–14", m => m > 10 && m < 15],
+  ["15+ min", m => m >= 15],
+];
+const RECENT_MAX = 15;
+let episodes = [];
+let chosen = Number(load("length", 0)) || 0;
+
+function load(key, fallback) {
+  try { return JSON.parse(localStorage.getItem("med-" + key)) ?? fallback; } catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem("med-" + key, JSON.stringify(value)); } catch { /* storage unavailable */ }
+}
+
+/** Parse the podcast feed, the single source of episode data. */
+function parseFeed(xml) {
+  const doc = new DOMParser().parseFromString(xml, "text/xml");
+  return [...doc.querySelectorAll("item")].map(item => ({
+    title: item.querySelector("title").textContent,
+    page: item.querySelector("link").textContent,
+    date: new Date(item.querySelector("pubDate").textContent),
+    minutes: Math.max(1, Math.round(Number(item.getElementsByTagName("itunes:duration")[0].textContent) / 60)),
+    url: item.querySelector("enclosure").getAttribute("url"),
+  }));
+}
+
+/** Pick at random within the chosen length, avoiding recently played ones. */
+function pick() {
+  const pool = episodes.filter(e => LENGTHS[chosen][1](e.minutes));
+  const recent = load("recent", []).slice(0, Math.floor(pool.length / 2));
+  const fresh = pool.filter(e => !recent.includes(e.page));
+  return fresh[Math.floor(Math.random() * fresh.length)];
+}
+
+function play(episode) {
+  if (!episode) return;
+  $("title").textContent = episode.title;
+  const link = Object.assign(document.createElement("a"), { href: episode.page, textContent: "Original post" });
+  const when = episode.date.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+  $("meta").replaceChildren(`${episode.minutes} min · ${when} · `, link);
+  $("msg").textContent = "";
+  audio.src = episode.url;
+  if ("mediaSession" in navigator)
+    navigator.mediaSession.metadata = new MediaMetadata({ title: episode.title, artist: "Jeff Warren", artwork: [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }] });
+  save("recent", [episode.page, ...load("recent", []).filter(p => p !== episode.page)].slice(0, RECENT_MAX));
+  audio.play().catch(error => {
+    if (error.name === "NotAllowedError") $("msg").textContent = "Press play to start.";
+  });
+}
+
+function drawLengths() {
+  $("lengths").replaceChildren(...LENGTHS.map(([label], i) => {
+    const button = Object.assign(document.createElement("button"), { textContent: label });
+    button.setAttribute("aria-pressed", String(i === chosen));
+    button.onclick = () => { chosen = i; save("length", i); drawLengths(); $("lengths").children[i].focus(); };
+    return button;
+  }));
+}
+
+function drawList() {
+  $("list").replaceChildren(...episodes.map(episode => {
+    const button = document.createElement("button");
+    button.append(
+      Object.assign(document.createElement("span"), { textContent: episode.title }),
+      Object.assign(document.createElement("span"), { textContent: `${episode.minutes} min` }));
+    button.onclick = () => { play(episode); scrollTo({ top: 0 }); };
+    return button;
+  }));
+}
+
+audio.onerror = () => { $("msg").textContent = "This one wouldn't load. Try another."; };
+$("random").onclick = () => play(pick());
+drawLengths();
+fetch("feed.xml", { cache: "no-cache" })
+  .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
+  .then(xml => { episodes = parseFeed(xml); drawList(); play(pick()); })
+  .catch(() => { $("title").textContent = "Couldn't load the meditations"; $("msg").textContent = "Check your connection and reload."; });
+</script>
+</body>
+</html>
