@@ -58,9 +58,9 @@ const $ = id => document.getElementById(id);
 const audio = $("audio");
 const LENGTHS = [
   ["Any", () => true],
-  ["≤ 10 min", m => m <= 10],
-  ["11–14", m => m > 10 && m < 15],
-  ["15+ min", m => m >= 15],
+  ["< 10 min", m => m < 10],
+  ["10–19", m => m >= 10 && m < 20],
+  ["20+ min", m => m >= 20],
 ];
 const RECENT_MAX = 15;
 let episodes = [];
