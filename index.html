@@ -22,12 +22,17 @@ h1{font-size:30px;line-height:1.15;margin:0 0 8px;overflow-wrap:anywhere}
 audio{width:100%;margin:20px 0 8px}
 #msg{min-height:26px;margin:0 0 16px;color:#ffc58f}
 #random{width:100%;min-height:72px;border:0;border-radius:36px;background:#ffb06b;color:#16324a;font-size:21px;font-weight:700}
-#lengths{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0 32px}
-#lengths button{min-height:48px;border:1px solid #5c7a91;border-radius:24px;background:none;font-size:15px;padding:0 4px}
-#lengths button[aria-pressed=true]{background:#f3efe6;color:#16324a;border-color:#f3efe6;font-weight:600}
+#lengths{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0 8px}
+#lengths button,#marks button,#favs{min-height:48px;border:1px solid #5c7a91;border-radius:24px;background:none;font-size:15px;padding:0 4px}
+#marks{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 24px}
+#favs{width:100%;margin:0 0 32px}
+#lengths button[aria-pressed=true],#marks button[aria-pressed=true],#favs[aria-pressed=true]{background:#f3efe6;color:#16324a;border-color:#f3efe6;font-weight:600}
 summary{min-height:44px;font-weight:600}
-#list button{display:flex;justify-content:space-between;gap:16px;width:100%;min-height:48px;padding:10px 0;border:0;border-top:1px solid #2f4d66;background:none;text-align:left;font-size:16px}
-#list span:last-child{color:#c5d3de;white-space:nowrap}
+button:disabled{opacity:.45;cursor:default}
+[hidden]{display:none!important}
+#skippedBox{margin-top:16px}
+#list button,#skipped button{display:flex;justify-content:space-between;gap:16px;width:100%;min-height:48px;padding:10px 0;border:0;border-top:1px solid #2f4d66;background:none;text-align:left;font-size:16px}
+#list span:last-child,#skipped span:last-child{color:#c5d3de;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -38,9 +43,15 @@ summary{min-height:44px;font-weight:600}
   </section>
   <audio id="audio" controls preload="none"></audio>
   <p id="msg" role="status"></p>
+  <div id="marks">
+    <button id="fav" aria-pressed="false" disabled>♡ Favorite</button>
+    <button id="skip" disabled>Skip for good</button>
+  </div>
   <button id="random">Random meditation</button>
   <div id="lengths" role="group" aria-label="Length"></div>
-  <details><summary>All meditations</summary><div id="list"></div></details>
+  <button id="favs" aria-pressed="false">♥ Favorites only</button>
+  <details><summary id="listTitle">Meditations</summary><div id="list"></div></details>
+  <details id="skippedBox" hidden><summary id="skippedTitle">Skipped</summary><div id="skipped"></div></details>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -54,6 +65,10 @@ const LENGTHS = [
 const RECENT_MAX = 15;
 let episodes = [];
 let chosen = Number(load("length", 0)) || 0;
+let favsOnly = load("favsOnly", false) === true;
+let current = null;
+const favorites = new Set(load("favorites", []));
+const skipped = new Set(load("skipped", []));
 
 function load(key, fallback) {
   try { return JSON.parse(localStorage.getItem("med-" + key)) ?? fallback; } catch { return fallback; }
@@ -74,21 +89,28 @@ function parseFeed(xml) {
   }));
 }
 
-/** Pick at random within the chosen length, avoiding recently played ones. */
+/** Episodes that match the filters and aren't skipped. Feeds both the list and the random button. */
+function matching() {
+  return episodes.filter(e => !skipped.has(e.page) && LENGTHS[chosen][1](e.minutes) && (!favsOnly || favorites.has(e.page)));
+}
+
+/** Pick a matching episode at random, avoiding recently played ones. */
 function pick() {
-  const pool = episodes.filter(e => LENGTHS[chosen][1](e.minutes));
-  const recent = load("recent", []).slice(0, Math.floor(pool.length / 2));
+  const pool = matching();
+  const recent = load("recent", []).filter(page => pool.some(e => e.page === page)).slice(0, Math.floor(pool.length / 2));
   const fresh = pool.filter(e => !recent.includes(e.page));
   return fresh[Math.floor(Math.random() * fresh.length)];
 }
 
 function play(episode) {
   if (!episode) return;
+  current = episode;
   $("title").textContent = episode.title;
   const link = Object.assign(document.createElement("a"), { href: episode.page, textContent: "Original post" });
   const when = episode.date.toLocaleDateString(undefined, { month: "short", year: "numeric" });
   $("meta").replaceChildren(`${episode.minutes} min · ${when} · `, link);
   $("msg").textContent = "";
+  draw();
   audio.src = episode.url;
   if ("mediaSession" in navigator)
     navigator.mediaSession.metadata = new MediaMetadata({ title: episode.title, artist: "Jeff Warren", artwork: [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }] });
@@ -98,32 +120,84 @@ function play(episode) {
   });
 }
 
-function drawLengths() {
-  $("lengths").replaceChildren(...LENGTHS.map(([label], i) => {
-    const button = Object.assign(document.createElement("button"), { textContent: label });
-    button.setAttribute("aria-pressed", String(i === chosen));
-    button.onclick = () => { chosen = i; save("length", i); drawLengths(); $("lengths").children[i].focus(); };
-    return button;
-  }));
+/** Build a full-width row with a title and a note on the right. */
+function row(title, note, onclick) {
+  const button = document.createElement("button");
+  button.append(
+    Object.assign(document.createElement("span"), { textContent: title }),
+    Object.assign(document.createElement("span"), { textContent: note }));
+  button.onclick = onclick;
+  return button;
 }
 
-function drawList() {
-  $("list").replaceChildren(...episodes.map(episode => {
-    const button = document.createElement("button");
-    button.append(
-      Object.assign(document.createElement("span"), { textContent: episode.title }),
-      Object.assign(document.createElement("span"), { textContent: `${episode.minutes} min` }));
-    button.onclick = () => { play(episode); scrollTo({ top: 0 }); };
-    return button;
-  }));
+/** Redraw everything that depends on the filters and marks. */
+function draw() {
+  [...$("lengths").children].forEach((button, i) => button.setAttribute("aria-pressed", String(i === chosen)));
+  $("favs").setAttribute("aria-pressed", String(favsOnly));
+
+  const isFav = Boolean(current) && favorites.has(current.page);
+  $("fav").disabled = $("skip").disabled = !current;
+  $("fav").setAttribute("aria-pressed", String(isFav));
+  $("fav").textContent = isFav ? "♥ Favorite" : "♡ Favorite";
+
+  const shown = matching();
+  $("random").disabled = !shown.length;
+  $("listTitle").textContent = `Meditations (${shown.length})`;
+  $("list").replaceChildren(...shown.map(e =>
+    row((favorites.has(e.page) ? "♥ " : "") + e.title, `${e.minutes} min`, () => { play(e); scrollTo({ top: 0 }); })));
+  if (!shown.length) $("list").textContent = favsOnly ? "No favorites at this length." : "Nothing at this length.";
+
+  const hidden = episodes.filter(e => skipped.has(e.page));
+  $("skippedBox").hidden = !hidden.length;
+  $("skippedTitle").textContent = `Skipped (${hidden.length})`;
+  $("skipped").replaceChildren(...hidden.map(e => row(e.title, "Restore", () => { skipped.delete(e.page); saveMarks(); draw(); })));
 }
 
-audio.onerror = () => { $("msg").textContent = "This one wouldn't load. Try another."; };
-$("random").onclick = () => play(pick());
-drawLengths();
+function saveMarks() {
+  save("favorites", [...favorites]);
+  save("skipped", [...skipped]);
+}
+
+/** Clear the player when nothing is left to play. */
+function showEmpty() {
+  current = null;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  $("title").textContent = "Nothing to play";
+  $("meta").textContent = "";
+  $("msg").textContent = "Change the filters or pick one from the list.";
+  draw();
+}
+
+function playRandom() {
+  const episode = pick();
+  if (episode) play(episode); else showEmpty();
+}
+
+$("lengths").replaceChildren(...LENGTHS.map(([label], i) => {
+  const button = Object.assign(document.createElement("button"), { textContent: label });
+  button.onclick = () => { chosen = i; save("length", i); draw(); };
+  return button;
+}));
+$("favs").onclick = () => { favsOnly = !favsOnly; save("favsOnly", favsOnly); draw(); };
+$("fav").onclick = () => {
+  if (!favorites.delete(current.page)) favorites.add(current.page);
+  saveMarks();
+  draw();
+};
+$("skip").onclick = () => {
+  skipped.add(current.page);
+  favorites.delete(current.page);
+  saveMarks();
+  playRandom();
+};
+audio.onerror = () => { if (current) $("msg").textContent = "This one wouldn't load. Try another."; };
+$("random").onclick = playRandom;
+draw();
 fetch("feed.xml", { cache: "no-cache" })
   .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
-  .then(xml => { episodes = parseFeed(xml); drawList(); play(pick()); })
+  .then(xml => { episodes = parseFeed(xml); playRandom(); })
   .catch(() => { $("title").textContent = "Couldn't load the meditations"; $("msg").textContent = "Check your connection and reload."; });
 </script>
 </body>
